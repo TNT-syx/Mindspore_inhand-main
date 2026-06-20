@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="it_app_name">Image Tool</string>
+
+    <!-- Image Stitch -->
+    <string name="it_stitch_title">Image Stitch</string>
+    <string name="it_stitch_select_images">Select Images</string>
+    <string name="it_stitch_vertical">Vertical</string>
+    <string name="it_stitch_horizontal">Horizontal</string>
+    <string name="it_stitch_start">Stitch</string>
+    <string name="it_stitch_selected">%d images selected</string>
+    <string name="it_stitch_no_images">Please select at least 2 images</string>
+    <string name="it_stitch_processing">Stitching images…</string>
+    <string name="it_stitch_success">Stitched image saved to: %s</string>
+    <string name="it_stitch_fail">Failed to stitch images</string>
+    <string name="it_stitch_delete">Remove</string>
+    <string name="it_stitch_page">Image %d</string>
+    <string name="it_stitch_help_title">Help</string>
+    <string name="it_stitch_help_content">Combine multiple images into one long image.
+
+1. Tap "Select Images" to choose at least 2 images
+2. Choose stitching direction (Vertical or Horizontal)
+3. Tap "Stitch" to merge them</string>
+</resources>

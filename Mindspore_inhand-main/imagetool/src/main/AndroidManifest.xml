@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.mindspore.imagetool">
+
+    <application
+        android:allowBackup="true"
+        android:label="@string/it_app_name"
+        android:supportsRtl="true">
+
+        <activity
+            android:name=".ImageStitchActivity"
+            android:configChanges="orientation|screenSize"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AppCompat.NoActionBar"
+            android:windowSoftInputMode="adjustNothing" />
+
+    </application>
+
+</manifest>

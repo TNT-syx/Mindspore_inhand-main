@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="it_app_name">图片工具</string>
+
+    <!-- Image Stitch -->
+    <string name="it_stitch_title">图片拼接</string>
+    <string name="it_stitch_select_images">选择图片</string>
+    <string name="it_stitch_vertical">纵向拼接</string>
+    <string name="it_stitch_horizontal">横向拼接</string>
+    <string name="it_stitch_start">开始拼接</string>
+    <string name="it_stitch_selected">已选 %d 张图片</string>
+    <string name="it_stitch_no_images">请至少选择2张图片</string>
+    <string name="it_stitch_processing">正在拼接图片…</string>
+    <string name="it_stitch_success">拼接图片已保存至：%s</string>
+    <string name="it_stitch_fail">图片拼接失败</string>
+    <string name="it_stitch_delete">移除</string>
+    <string name="it_stitch_page">第 %d 张</string>
+    <string name="it_stitch_help_title">帮助</string>
+    <string name="it_stitch_help_content">将多张图片拼接成一张长图。
+
+1. 点击"选择图片"从相册至少选取2张
+2. 选择拼接方向（纵向或横向）
+3. 点击"开始拼接"合并图片</string>
+</resources>

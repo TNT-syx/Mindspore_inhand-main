@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sr_title">Super Resolution</string>
+    <string name="sr_btn_photo">Gallery</string>
+    <string name="sr_btn_camera">Camera</string>
+    <string name="sr_btn_execute">Upscale Image</string>
+    <string name="sr_btn_save">Save</string>
+    <string name="sr_btn_use_as_input">Use as New Input</string>
+    <string name="sr_input_label">Low-Resolution Input</string>
+    <string name="sr_output_label">High-Resolution Output (3× Upscale)</string>
+    <string name="sr_input_placeholder">Select an image to upscale</string>
+    <string name="sr_output_placeholder">Upscaled result will appear here</string>
+    <string name="sr_info_placeholder">Performance info will be shown here</string>
+    <string name="sr_select_image_first">Please select an image first</string>
+    <string name="sr_model_not_ready">Model is not ready yet</string>
+    <string name="sr_model_running">Model is already running</string>
+    <string name="sr_processing">Processing image…</string>
+    <string name="sr_success">Upscale completed!</string>
+    <string name="sr_failed">Upscale failed</string>
+    <string name="sr_error">Error: </string>
+    <string name="sr_no_output">No output image to save</string>
+    <string name="sr_save_success">Saved to: </string>
+    <string name="sr_save_fail">Failed to save image</string>
+    <string name="sr_load_fail">Failed to load image</string>
+    <string name="sr_model_loaded">Custom model loaded successfully</string>
+    <string name="sr_model_load_fail">Model loading failed. Please check the model file.</string>
+    <string name="sr_fallback_mode">Using Lanczos3 interpolation + unsharp mask. Place a real .ms model file to enable AI super-resolution.</string>
+    <string name="sr_help_title">Help</string>
+    <string name="sr_help_content">Super Resolution uses AI to upscale low-resolution images to high resolution.
+
+1. Select or capture a low-res image
+2. Tap "Upscale Image" to run the model
+3. View the 3× upscaled result
+4. Save the high-res image to gallery
+
+You can also load your own .ms model via the menu.</string>
+    <string name="sr_load_model_menu">Load Model</string>
+    <string name="sr_help_menu">Help</string>
+    <string name="sr_more_menu">More</string>
+</resources>

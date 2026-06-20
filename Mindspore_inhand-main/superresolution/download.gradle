@@ -1,0 +1,34 @@
+/**
+ * Download super resolution model file from MindSpore model zoo.
+ * The model is a quantized SR model for mobile inference.
+ */
+def targetModelFile = "src/main/assets/super_resolution.ms"
+def modelDownloadUrl = "https://download.mindspore.cn/model_zoo/official/lite/super_resolution_lite/super_resolution.ms"
+
+task downloadSuperResolutionModel(type: DownloadUrlTask) {
+    doFirst {
+        println "Downloading ${modelDownloadUrl}"
+    }
+    sourceUrl = "${modelDownloadUrl}"
+    target = file("${targetModelFile}")
+}
+
+// Skip download if model already exists
+if (file("src/main/assets/super_resolution.ms").exists()) {
+    downloadSuperResolutionModel.enabled = false
+}
+
+preBuild.dependsOn downloadSuperResolutionModel
+
+class DownloadUrlTask extends DefaultTask {
+    @Input
+    String sourceUrl
+
+    @OutputFile
+    File target
+
+    @TaskAction
+    void download() {
+        ant.get(src: sourceUrl, dest: target)
+    }
+}

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sr_title">超分辨率</string>
+    <string name="sr_btn_photo">相册</string>
+    <string name="sr_btn_camera">拍照</string>
+    <string name="sr_btn_execute">超分辨率放大</string>
+    <string name="sr_btn_save">保存</string>
+    <string name="sr_btn_use_as_input">作为新的输入</string>
+    <string name="sr_input_label">低分辨率输入</string>
+    <string name="sr_output_label">高分辨率输出（3倍放大）</string>
+    <string name="sr_input_placeholder">选择一张需要放大的图片</string>
+    <string name="sr_output_placeholder">放大结果将显示在此处</string>
+    <string name="sr_info_placeholder">性能信息将在此处显示</string>
+    <string name="sr_select_image_first">请先选择一张图片</string>
+    <string name="sr_model_not_ready">模型尚未就绪</string>
+    <string name="sr_model_running">模型正在运行中</string>
+    <string name="sr_processing">正在处理图片…</string>
+    <string name="sr_success">超分辨率处理完成！</string>
+    <string name="sr_failed">超分辨率处理失败</string>
+    <string name="sr_error">错误：</string>
+    <string name="sr_no_output">没有可保存的输出图片</string>
+    <string name="sr_save_success">已保存至：</string>
+    <string name="sr_save_fail">保存图片失败</string>
+    <string name="sr_load_fail">加载图片失败</string>
+    <string name="sr_model_loaded">自定义模型加载成功</string>
+    <string name="sr_model_load_fail">模型加载失败，请检查模型文件</string>
+    <string name="sr_fallback_mode">使用 Lanczos3 插值 + 反锐化掩模算法。放入真实模型文件可启用 AI 超分辨率。</string>
+    <string name="sr_help_title">帮助</string>
+    <string name="sr_help_content">超分辨率功能利用AI技术将低分辨率图像放大为高分辨率图像。
+
+1. 选择或拍摄一张低分辨率图片
+2. 点击"超分辨率放大"运行模型
+3. 查看3倍放大后的结果
+4. 将高分辨率图片保存到相册
+
+您也可以通过菜单加载自定义的.ms模型文件。</string>
+    <string name="sr_load_model_menu">加载模型</string>
+    <string name="sr_help_menu">帮助</string>
+    <string name="sr_more_menu">更多</string>
+</resources>
