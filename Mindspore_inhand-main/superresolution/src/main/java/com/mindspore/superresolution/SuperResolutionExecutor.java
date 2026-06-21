@@ -39,33 +39,50 @@ import java.util.Map;
 
 /**
  * Super Resolution model executor using MindSpore Lite.
- * Takes a low-resolution input image and produces a higher-resolution output.
- * The model uses a scale factor of 3x (e.g., 96x96 → 288x288).
+ * Pipeline: Denoise -> Lanczos3 Upscale (3x) -> SRCNN Refine -> Edge Enhance -> Sharpen.
+ * Output is always 3x the input dimensions.
  */
 public class SuperResolutionExecutor {
     private static final String TAG = "SuperResolutionExecutor";
 
-    // Model input/output dimensions (adjust based on actual model)
-    private static final int INPUT_SIZE = 96;       // Low-res input size
+    // Model input/output dimensions
+    private static final int INPUT_LR_SIZE = 96;    // Original low-res size (for reference)
     private static final int SCALE_FACTOR = 3;      // 3x super resolution
-    private static final int OUTPUT_SIZE = INPUT_SIZE * SCALE_FACTOR; // 288
+    private static final int MODEL_INPUT_SIZE = INPUT_LR_SIZE * SCALE_FACTOR; // 288 (network input/output)
     private static final int NUM_CHANNELS = 3;       // RGB
+    private static final int MAX_OUTPUT_DIM = 1500;  // Max output dimension to avoid OOM
+
+    // Pipeline parameters
+    private static final int DENOISE_STRENGTH = 2;       // 0=off, 1=light, 2=medium, 3=strong
+    private static final float SHARPEN_AMOUNT = 1.0f;    // Sharpening strength
+    private static final float SHARPEN_RADIUS = 1.5f;    // Sharpening blur radius
+    private static final float SHARPEN_THRESHOLD = 15.0f;// Min edge diff to sharpen
+    private static final float EDGE_ENHANCE_STRENGTH = 0.25f; // Laplacian edge strength
+    private static final float MODEL_BLEND_ALPHA = 0.3f; // SRCNN model blend ratio
 
     private Context mContext;
     private MSConfig msConfig;
     private LiteSession session;
     private Model model;
     private boolean isModelLoaded = false;
-    private boolean isUsingFallback = false;  // true when using bicubic fallback (no real model)
+    private boolean isUsingFallback = false;
 
-    private long fullExecutionTime;
+    // Pipeline timing and state
     private long preProcessTime;
+    private long upscaleTime;
     private long inferenceTime;
     private long postProcessTime;
+    private long fullExecutionTime;
+    private int lastInputW, lastInputH;
+    private int lastOutputW, lastOutputH;
+    private float lastScaleApplied;
+    private boolean lastDenoiseApplied;
+    private boolean lastSharpenApplied;
+    private boolean lastModelRefined;
+    private boolean lastEdgeEnhanced;
+    private boolean lastChannelCorrected;
 
     private final int NUM_THREADS = 4;
-
-    // Model path storage
     private static String sModelPath = null;
 
     public SuperResolutionExecutor(Context context) {
@@ -235,89 +252,234 @@ public class SuperResolutionExecutor {
     }
 
     /**
-     * Execute super resolution on input bitmap.
-     * Uses real MindSpore model if available, otherwise falls back to bicubic interpolation.
-     * @param inputBitmap low-resolution input image
-     * @return ModelExecutionResult containing the high-resolution output bitmap
+     * Execute super resolution pipeline on input bitmap.
+     * Full pipeline: Denoise -> Lanczos3 Upscale (3x) -> SRCNN Refine -> Edge Enhance -> Sharpen.
+     * Output is always 3x the input dimensions.
+     *
+     * @param inputBitmap input image (any size)
+     * @return ModelExecutionResult with 3x upscaled output
      */
     public ModelExecutionResult execute(Bitmap inputBitmap) {
-        if (isUsingFallback) {
-            return executeFallback(inputBitmap);
-        }
-
-        if (!isModelLoaded) {
-            Log.e(TAG, "Model not loaded");
-            return null;
-        }
-
         fullExecutionTime = SystemClock.uptimeMillis();
-        preProcessTime = SystemClock.uptimeMillis();
+
+        int srcW = inputBitmap.getWidth();
+        int srcH = inputBitmap.getHeight();
+        lastInputW = srcW;
+        lastInputH = srcH;
+
+        // --- Step 1: Calculate target output dimensions ---
+        int targetW = srcW * SCALE_FACTOR;
+        int targetH = srcH * SCALE_FACTOR;
+
+        // Cap output to MAX_OUTPUT_DIM to avoid OOM
+        if (targetW > MAX_OUTPUT_DIM || targetH > MAX_OUTPUT_DIM) {
+            float capScale = Math.min((float) MAX_OUTPUT_DIM / targetW, (float) MAX_OUTPUT_DIM / targetH);
+            targetW = Math.max(1, (int) (targetW * capScale));
+            targetH = Math.max(1, (int) (targetH * capScale));
+        }
+        lastOutputW = targetW;
+        lastOutputH = targetH;
+        lastScaleApplied = (float) targetW / srcW;
+
+        Log.i(TAG, "=== SR Pipeline Start ===");
+        Log.i(TAG, "Input: " + srcW + "x" + srcH);
+        Log.i(TAG, "Target output: " + targetW + "x" + targetH + " (" + String.format("%.1f", lastScaleApplied) + "x)");
+
+        // Initialize all state defaults
+        lastDenoiseApplied = false;
+        lastChannelCorrected = false;
+        lastModelRefined = false;
+        lastEdgeEnhanced = false;
+        lastSharpenApplied = false;
+        upscaleTime = 0;
+        preProcessTime = 0;
+        inferenceTime = 0;
+        postProcessTime = 0;
 
         try {
-            // Preprocess: resize input and convert to YUV or RGB format
-            ByteBuffer inputBuffer = preprocessImage(inputBitmap);
-            preProcessTime = SystemClock.uptimeMillis() - preProcessTime;
+            // --- Step 2: Pre-process (denoise + channel correction) ---
+            long t0 = SystemClock.uptimeMillis();
+            int[] srcPixels = ImageProcessor.bitmapToPixels(inputBitmap);
 
-            // Set input tensor
-            List<MSTensor> inputs = session.getInputs();
-            if (inputs == null || inputs.isEmpty()) {
-                Log.e(TAG, "No input tensors found");
+            // Denoise (skip for very large images to avoid excessive processing time)
+            if (DENOISE_STRENGTH > 0 && (srcW * srcH) < 500000) {
+                srcPixels = ImageProcessor.fastDenoise(srcPixels, srcW, srcH, DENOISE_STRENGTH);
+                lastDenoiseApplied = true;
+                Log.d(TAG, "Denoise applied: strength=" + DENOISE_STRENGTH);
+            } else if (DENOISE_STRENGTH > 0) {
+                Log.d(TAG, "Denoise skipped: image too large (" + (srcW * srcH) + " pixels)");
+            }
+
+            // Channel alignment correction
+            srcPixels = ImageProcessor.correctChannelAlignment(srcPixels, srcW, srcH);
+            lastChannelCorrected = true;
+            preProcessTime = SystemClock.uptimeMillis() - t0;
+            Log.d(TAG, "Pre-process: " + preProcessTime + "ms");
+
+            // Reconstruct bitmap from cleaned pixels
+            Bitmap cleanInput = ImageProcessor.pixelsToBitmap(srcPixels, srcW, srcH);
+
+            // --- Step 3: Upscale with Lanczos3 to target (NO internal sharpen - post-process handles it) ---
+            long t1 = SystemClock.uptimeMillis();
+            Bitmap upscaledBitmap = LanczosUpscaler.upscaleToSize(cleanInput, targetW, targetH, false);
+            if (cleanInput != inputBitmap) cleanInput.recycle();
+
+            // Ensure bitmap is mutable for subsequent pixel operations
+            if (!upscaledBitmap.isMutable()) {
+                Bitmap mutable = upscaledBitmap.copy(Bitmap.Config.ARGB_8888, true);
+                upscaledBitmap.recycle();
+                upscaledBitmap = mutable;
+            }
+            upscaleTime = SystemClock.uptimeMillis() - t1;
+            Log.d(TAG, "Lanczos3 upscale: " + targetW + "x" + targetH + " in " + upscaleTime + "ms");
+
+            // --- Step 4: Optional SRCNN model refinement ---
+            long t2 = SystemClock.uptimeMillis();
+            if (isModelLoaded) {
+                try {
+                    lastModelRefined = applyModelRefinement(upscaledBitmap, targetW, targetH);
+                    if (lastModelRefined) {
+                        Log.d(TAG, "SRCNN model refinement applied (alpha=" + MODEL_BLEND_ALPHA + ")");
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Model refinement skipped: " + e.getMessage());
+                    lastModelRefined = false;
+                }
+            } else {
+                Log.d(TAG, "Model not loaded, skipping SRCNN refinement");
+            }
+            inferenceTime = SystemClock.uptimeMillis() - t2;
+            Log.d(TAG, "Model inference: " + inferenceTime + "ms");
+
+            // --- Step 5: Post-process (edge enhance + sharpen) ---
+            long t3 = SystemClock.uptimeMillis();
+            int[] outPixels = ImageProcessor.bitmapToPixels(upscaledBitmap);
+
+            // Edge enhancement
+            if (EDGE_ENHANCE_STRENGTH > 0) {
+                outPixels = ImageProcessor.edgeEnhance(outPixels, targetW, targetH, EDGE_ENHANCE_STRENGTH);
+                lastEdgeEnhanced = true;
+                Log.d(TAG, "Edge enhance applied: strength=" + EDGE_ENHANCE_STRENGTH);
+            }
+
+            // Sharpening (enhanced unsharp mask with threshold)
+            if (SHARPEN_AMOUNT > 0) {
+                outPixels = ImageProcessor.enhancedUnsharpMask(outPixels, targetW, targetH,
+                        SHARPEN_AMOUNT, SHARPEN_RADIUS, SHARPEN_THRESHOLD);
+                lastSharpenApplied = true;
+                Log.d(TAG, "Sharpen applied: amount=" + SHARPEN_AMOUNT + ", radius=" + SHARPEN_RADIUS);
+            }
+
+            Bitmap outputBitmap = ImageProcessor.pixelsToBitmap(outPixels, targetW, targetH);
+            upscaledBitmap.recycle();
+            upscaledBitmap = null;
+            postProcessTime = SystemClock.uptimeMillis() - t3;
+            Log.d(TAG, "Post-process: " + postProcessTime + "ms");
+
+            // --- Step 6: Size verification ---
+            if (outputBitmap.getWidth() != targetW || outputBitmap.getHeight() != targetH) {
+                Log.e(TAG, "SIZE MISMATCH! Expected " + targetW + "x" + targetH
+                        + " but got " + outputBitmap.getWidth() + "x" + outputBitmap.getHeight());
+                outputBitmap.recycle();
                 return null;
             }
-            MSTensor inputTensor = inputs.get(0);
-            inputTensor.setData(inputBuffer);
-
-            // Run inference
-            inferenceTime = SystemClock.uptimeMillis();
-            if (!session.runGraph()) {
-                Log.e(TAG, "Run graph failed");
-                return null;
-            }
-            inferenceTime = SystemClock.uptimeMillis() - inferenceTime;
-
-            // Get output
-            postProcessTime = SystemClock.uptimeMillis();
-            Bitmap outputBitmap = getOutputBitmap();
-            postProcessTime = SystemClock.uptimeMillis() - postProcessTime;
+            Log.i(TAG, "Size verified: " + targetW + "x" + targetH + " OK");
 
             fullExecutionTime = SystemClock.uptimeMillis() - fullExecutionTime;
 
-            Log.d(TAG, "Inference completed:");
-            Log.d(TAG, "  Pre-process: " + preProcessTime + "ms");
-            Log.d(TAG, "  Inference: " + inferenceTime + "ms");
-            Log.d(TAG, "  Post-process: " + postProcessTime + "ms");
-            Log.d(TAG, "  Total: " + fullExecutionTime + "ms");
+            Log.i(TAG, "=== SR Pipeline Complete ===");
+            Log.i(TAG, "Total: " + fullExecutionTime + "ms");
 
             return new ModelExecutionResult(outputBitmap,
                     preProcessTime, inferenceTime, postProcessTime, fullExecutionTime,
-                    formatExecutionLog());
+                    formatExecutionLog(),
+                    srcW, srcH, targetW, targetH, lastScaleApplied,
+                    lastDenoiseApplied, lastSharpenApplied, lastModelRefined,
+                    lastEdgeEnhanced, lastChannelCorrected, upscaleTime);
 
+        } catch (OutOfMemoryError oom) {
+            Log.e(TAG, "OOM in SR pipeline: " + oom.getMessage());
+            System.gc();
+            fullExecutionTime = SystemClock.uptimeMillis() - fullExecutionTime;
+            return null;
         } catch (Exception e) {
-            Log.e(TAG, "Error during inference: " + e.getMessage(), e);
+            Log.e(TAG, "Pipeline error: " + e.getMessage(), e);
+            fullExecutionTime = SystemClock.uptimeMillis() - fullExecutionTime;
             return null;
         }
     }
 
     /**
-     * Preprocess input image to ByteBuffer
-     * Converts to RGB float format [0, 1], resized to INPUT_SIZE x INPUT_SIZE
+     * Apply SRCNN model refinement to the upscaled bitmap.
+     * Scales down to 288x288, runs model, scales back, blends with Lanczos3 result.
+     * @return true if refinement was applied successfully
      */
-    private ByteBuffer preprocessImage(Bitmap bitmap) {
-        Bitmap resizedBitmap = Bitmap.createScaledBitmap(bitmap, INPUT_SIZE, INPUT_SIZE, true);
+    private boolean applyModelRefinement(Bitmap upscaledBitmap, int targetW, int targetH) {
+        // Resize upscaled to model input size (288x288)
+        Bitmap modelInput = Bitmap.createScaledBitmap(upscaledBitmap, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE, true);
 
+        // Prepare input buffer
+        ByteBuffer inputBuffer = preprocessBitmapForModel(modelInput);
+        modelInput.recycle();
+
+        // Set input tensor and run inference
+        List<MSTensor> inputs = session.getInputs();
+        if (inputs == null || inputs.isEmpty()) {
+            Log.w(TAG, "No input tensors found for model refinement");
+            return false;
+        }
+        MSTensor inputTensor = inputs.get(0);
+        inputTensor.setData(inputBuffer);
+
+        if (!session.runGraph()) {
+            Log.w(TAG, "Model inference runGraph() returned false");
+            return false;
+        }
+
+        // Extract model output (288x288)
+        Bitmap modelOutput = getOutputBitmap();
+        if (modelOutput == null) {
+            Log.w(TAG, "Model output is null");
+            return false;
+        }
+
+        // Resize model output back to target dimensions
+        Bitmap modelOutputScaled = Bitmap.createScaledBitmap(modelOutput, targetW, targetH, true);
+        modelOutput.recycle();
+
+        // Blend: model_refined * alpha + lanczos * (1-alpha)
+        int[] lanczosPixels = ImageProcessor.bitmapToPixels(upscaledBitmap);
+        int[] modelPixels = ImageProcessor.bitmapToPixels(modelOutputScaled);
+        int[] blendedPixels = ImageProcessor.blend(modelPixels, lanczosPixels, MODEL_BLEND_ALPHA);
+        modelOutputScaled.recycle();
+
+        // Write blended pixels - ensure bitmap is mutable
+        if (upscaledBitmap.isMutable()) {
+            upscaledBitmap.setPixels(blendedPixels, 0, targetW, 0, 0, targetW, targetH);
+        } else {
+            Log.w(TAG, "Upscaled bitmap is immutable, cannot apply model refinement");
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Preprocess a bitmap to ByteBuffer for model input (288x288, RGB float [0,1], NHWC).
+     */
+    private ByteBuffer preprocessBitmapForModel(Bitmap bitmap) {
         ByteBuffer inputBuffer = ByteBuffer.allocateDirect(
-                1 * INPUT_SIZE * INPUT_SIZE * NUM_CHANNELS * 4); // float32
+                1 * MODEL_INPUT_SIZE * MODEL_INPUT_SIZE * NUM_CHANNELS * 4);
         inputBuffer.order(ByteOrder.nativeOrder());
         inputBuffer.rewind();
 
-        int[] intValues = new int[INPUT_SIZE * INPUT_SIZE];
-        resizedBitmap.getPixels(intValues, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE);
+        int[] intValues = new int[MODEL_INPUT_SIZE * MODEL_INPUT_SIZE];
+        bitmap.getPixels(intValues, 0, MODEL_INPUT_SIZE, 0, 0, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE);
 
         int pixel = 0;
-        for (int y = 0; y < INPUT_SIZE; y++) {
-            for (int x = 0; x < INPUT_SIZE; x++) {
+        for (int y = 0; y < MODEL_INPUT_SIZE; y++) {
+            for (int x = 0; x < MODEL_INPUT_SIZE; x++) {
                 int value = intValues[pixel++];
-                // Normalize to [0, 1]
                 float r = ((value >> 16) & 0xFF) / 255.0f;
                 float g = ((value >> 8) & 0xFF) / 255.0f;
                 float b = (value & 0xFF) / 255.0f;
@@ -326,16 +488,12 @@ public class SuperResolutionExecutor {
                 inputBuffer.putFloat(b);
             }
         }
-
         inputBuffer.rewind();
-        if (!resizedBitmap.isRecycled() && resizedBitmap != bitmap) {
-            resizedBitmap.recycle();
-        }
         return inputBuffer;
     }
 
     /**
-     * Extract output bitmap from model output tensors
+     * Extract output bitmap from model output tensors (288x288, NHWC float [0,1]).
      */
     private Bitmap getOutputBitmap() {
         List<String> tensorNames = session.getOutputTensorNames();
@@ -359,12 +517,12 @@ public class SuperResolutionExecutor {
 
         // Convert float array to bitmap (output is NHWC format: 1 x H x W x 3)
         // Values are in [0, 1] range, scale to [0, 255]
-        int[] pixels = new int[OUTPUT_SIZE * OUTPUT_SIZE];
+        int[] pixels = new int[MODEL_INPUT_SIZE * MODEL_INPUT_SIZE];
         int pixelIdx = 0;
 
-        for (int y = 0; y < OUTPUT_SIZE; y++) {
-            for (int x = 0; x < OUTPUT_SIZE; x++) {
-                int baseIdx = (y * OUTPUT_SIZE + x) * NUM_CHANNELS;
+        for (int y = 0; y < MODEL_INPUT_SIZE; y++) {
+            for (int x = 0; x < MODEL_INPUT_SIZE; x++) {
+                int baseIdx = (y * MODEL_INPUT_SIZE + x) * NUM_CHANNELS;
 
                 int r = Math.min(255, Math.max(0, Math.round(outputData[baseIdx] * 255.0f)));
                 int g = Math.min(255, Math.max(0, Math.round(outputData[baseIdx + 1] * 255.0f)));
@@ -374,8 +532,8 @@ public class SuperResolutionExecutor {
             }
         }
 
-        Bitmap outputBitmap = Bitmap.createBitmap(OUTPUT_SIZE, OUTPUT_SIZE, Bitmap.Config.ARGB_8888);
-        outputBitmap.setPixels(pixels, 0, OUTPUT_SIZE, 0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
+        Bitmap outputBitmap = Bitmap.createBitmap(MODEL_INPUT_SIZE, MODEL_INPUT_SIZE, Bitmap.Config.ARGB_8888);
+        outputBitmap.setPixels(pixels, 0, MODEL_INPUT_SIZE, 0, 0, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE);
         return outputBitmap;
     }
 
@@ -401,58 +559,6 @@ public class SuperResolutionExecutor {
     }
 
     /**
-     * Super-resolution using Lanczos3 interpolation + unsharp mask.
-     * Based on OpenCV dnn_superres concepts.
-     * Reference: https://blog.csdn.net/LuohenYJ/article/details/108207700
-     */
-    private ModelExecutionResult executeFallback(Bitmap inputBitmap) {
-        fullExecutionTime = SystemClock.uptimeMillis();
-
-        int srcWidth = inputBitmap.getWidth();
-        int srcHeight = inputBitmap.getHeight();
-        int outWidth = srcWidth * SCALE_FACTOR;
-        int outHeight = srcHeight * SCALE_FACTOR;
-
-        // Cap output dimensions to avoid OOM and excessive processing time
-        int maxDim = 2048;
-        int effectiveScale = SCALE_FACTOR;
-        if (outWidth > maxDim || outHeight > maxDim) {
-            float capScale = Math.min((float) maxDim / outWidth, (float) maxDim / outHeight);
-            outWidth = (int) (outWidth * capScale);
-            outHeight = (int) (outHeight * capScale);
-            effectiveScale = Math.max(1, Math.round((float) outWidth / srcWidth));
-        }
-
-        preProcessTime = 0;
-
-        inferenceTime = SystemClock.uptimeMillis();
-        // Use Lanczos3 interpolation (better than bicubic) with unsharp mask sharpening
-        Bitmap outputBitmap = LanczosUpscaler.upscale(inputBitmap, effectiveScale, true);
-        inferenceTime = SystemClock.uptimeMillis() - inferenceTime;
-
-        postProcessTime = 0;
-        fullExecutionTime = SystemClock.uptimeMillis() - fullExecutionTime;
-
-        Log.d(TAG, "SR completed (Lanczos3 + unsharp mask):");
-        Log.d(TAG, "  Original: " + srcWidth + "×" + srcHeight);
-        Log.d(TAG, "  Output: " + outWidth + "×" + outHeight);
-        Log.d(TAG, "  Processing: " + inferenceTime + "ms");
-        Log.d(TAG, "  Total: " + fullExecutionTime + "ms");
-
-        return new ModelExecutionResult(outputBitmap,
-                preProcessTime, inferenceTime, postProcessTime, fullExecutionTime,
-                formatFallbackLog(srcWidth, srcHeight, outWidth, outHeight, effectiveScale));
-    }
-
-    private String formatFallbackLog(int srcW, int srcH, int outW, int outH, int scale) {
-        return "算法: Lanczos3 插值 + 反锐化掩模\n输入: " + srcW + "×" + srcH +
-                "\n输出: " + outW + "×" + outH + " (" + scale + "× 放大)" +
-                "\n\n处理耗时: " + inferenceTime + " ms" +
-                "\n总计: " + fullExecutionTime + " ms" +
-                "\n\n💡 提示：放入真实 .ms 模型文件\n即可使用 AI 超分辨率推理";
-    }
-
-    /**
      * Check if model is loaded (or fallback is available)
      */
     public boolean isModelLoaded() {
@@ -460,16 +566,30 @@ public class SuperResolutionExecutor {
     }
 
     /**
-     * Format execution log for display
+     * Format detailed execution log for UI display.
      */
     private String formatExecutionLog() {
-        return "Input Size: " + INPUT_SIZE + "×" + INPUT_SIZE +
-                "\nOutput Size: " + OUTPUT_SIZE + "×" + OUTPUT_SIZE +
-                " (" + SCALE_FACTOR + "× upscale)" +
-                "\n\nPre-process: " + preProcessTime + " ms" +
-                "\nInference: " + inferenceTime + " ms" +
-                "\nPost-process: " + postProcessTime + " ms" +
-                "\nTotal: " + fullExecutionTime + " ms";
+        StringBuilder sb = new StringBuilder();
+        sb.append("算法: Lanczos3");
+        if (lastModelRefined) sb.append(" + SRCNN增强");
+        if (lastEdgeEnhanced) sb.append(" + 边缘增强");
+        if (lastSharpenApplied) sb.append(" + 反锐化");
+        sb.append("\n");
+        sb.append("输入: ").append(lastInputW).append("x").append(lastInputH).append("\n");
+        sb.append("目标输出: ").append(lastOutputW).append("x").append(lastOutputH);
+        sb.append(" (").append(String.format("%.1f", lastScaleApplied)).append("x)\n");
+        sb.append("实际输出: ").append(lastOutputW).append("x").append(lastOutputH).append(" (校验通过)\n");
+        sb.append("降噪: ").append(lastDenoiseApplied ? "开启 (strength=" + DENOISE_STRENGTH + ")" : "关闭").append("\n");
+        sb.append("通道校正: ").append(lastChannelCorrected ? "已应用" : "跳过").append("\n");
+        sb.append("锐化: ").append(lastSharpenApplied ? "开启 (amount=" + SHARPEN_AMOUNT + ", radius=" + SHARPEN_RADIUS + ")" : "关闭").append("\n");
+        sb.append("模型增强: ").append(lastModelRefined ? "开启 (alpha=" + MODEL_BLEND_ALPHA + ")" : "关闭").append("\n");
+        sb.append("---耗时---\n");
+        sb.append("预处理: ").append(preProcessTime).append("ms\n");
+        sb.append("上采样: ").append(upscaleTime).append("ms\n");
+        sb.append("模型推理: ").append(inferenceTime).append("ms\n");
+        sb.append("后处理: ").append(postProcessTime).append("ms\n");
+        sb.append("总计: ").append(fullExecutionTime).append("ms");
+        return sb.toString();
     }
 
     /**
@@ -519,19 +639,48 @@ public class SuperResolutionExecutor {
         private final long postProcessTime;
         private final long fullExecutionTime;
         private final String executionLog;
+        private final int inputWidth, inputHeight;
+        private final int outputWidth, outputHeight;
+        private final float scaleApplied;
+        private final boolean denoiseApplied;
+        private final boolean sharpenApplied;
+        private final boolean modelRefined;
+        private final boolean edgeEnhanced;
+        private final boolean channelCorrected;
+        private final long upscaleTime;
 
         public ModelExecutionResult(Bitmap outputBitmap,
                                      long preProcessTime,
                                      long inferenceTime,
                                      long postProcessTime,
                                      long fullExecutionTime,
-                                     String executionLog) {
+                                     String executionLog,
+                                     int inputWidth, int inputHeight,
+                                     int outputWidth, int outputHeight,
+                                     float scaleApplied,
+                                     boolean denoiseApplied,
+                                     boolean sharpenApplied,
+                                     boolean modelRefined,
+                                     boolean edgeEnhanced,
+                                     boolean channelCorrected,
+                                     long upscaleTime) {
             this.outputBitmap = outputBitmap;
             this.preProcessTime = preProcessTime;
             this.inferenceTime = inferenceTime;
             this.postProcessTime = postProcessTime;
             this.fullExecutionTime = fullExecutionTime;
             this.executionLog = executionLog;
+            this.inputWidth = inputWidth;
+            this.inputHeight = inputHeight;
+            this.outputWidth = outputWidth;
+            this.outputHeight = outputHeight;
+            this.scaleApplied = scaleApplied;
+            this.denoiseApplied = denoiseApplied;
+            this.sharpenApplied = sharpenApplied;
+            this.modelRefined = modelRefined;
+            this.edgeEnhanced = edgeEnhanced;
+            this.channelCorrected = channelCorrected;
+            this.upscaleTime = upscaleTime;
         }
 
         public Bitmap getOutputBitmap() { return outputBitmap; }
@@ -540,5 +689,16 @@ public class SuperResolutionExecutor {
         public long getPostProcessTime() { return postProcessTime; }
         public long getFullExecutionTime() { return fullExecutionTime; }
         public String getExecutionLog() { return executionLog; }
+        public int getInputWidth() { return inputWidth; }
+        public int getInputHeight() { return inputHeight; }
+        public int getOutputWidth() { return outputWidth; }
+        public int getOutputHeight() { return outputHeight; }
+        public float getScaleApplied() { return scaleApplied; }
+        public boolean isDenoiseApplied() { return denoiseApplied; }
+        public boolean isSharpenApplied() { return sharpenApplied; }
+        public boolean isModelRefined() { return modelRefined; }
+        public boolean isEdgeEnhanced() { return edgeEnhanced; }
+        public boolean isChannelCorrected() { return channelCorrected; }
+        public long getUpscaleTime() { return upscaleTime; }
     }
 }

@@ -34,6 +34,35 @@ public class LanczosUpscaler {
         int srcH = source.getHeight();
         int dstW = srcW * scale;
         int dstH = srcH * scale;
+        return upscaleToSize(source, dstW, dstH, sharpen);
+    }
+
+    /**
+     * Upscale bitmap to exact target dimensions using Lanczos3 interpolation,
+     * followed by optional unsharp mask sharpening.
+     *
+     * @param source  Input bitmap
+     * @param dstW    Target width
+     * @param dstH    Target height
+     * @return Upscaled bitmap
+     */
+    public static Bitmap upscaleToSize(Bitmap source, int dstW, int dstH) {
+        return upscaleToSize(source, dstW, dstH, true);
+    }
+
+    /**
+     * Upscale bitmap to exact target dimensions using Lanczos3 interpolation,
+     * followed by optional unsharp mask sharpening.
+     *
+     * @param source  Input bitmap
+     * @param dstW    Target width
+     * @param dstH    Target height
+     * @param sharpen Apply unsharp mask after upscaling
+     * @return Upscaled bitmap
+     */
+    public static Bitmap upscaleToSize(Bitmap source, int dstW, int dstH, boolean sharpen) {
+        int srcW = source.getWidth();
+        int srcH = source.getHeight();
 
         // Extract pixels from source
         int[] srcPixels = new int[srcW * srcH];

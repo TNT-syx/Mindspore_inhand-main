@@ -13,9 +13,11 @@ task downloadSuperResolutionModel(type: DownloadUrlTask) {
     target = file("${targetModelFile}")
 }
 
-// Skip download if model already exists
-if (file("src/main/assets/super_resolution.ms").exists()) {
+// Skip download if a valid model already exists (> 1KB, not a placeholder)
+def modelFile = file("src/main/assets/super_resolution.ms")
+if (modelFile.exists() && modelFile.length() > 1024) {
     downloadSuperResolutionModel.enabled = false
+    println "Super resolution model already exists (${modelFile.length() / 1024}KB), skipping download"
 }
 
 preBuild.dependsOn downloadSuperResolutionModel
